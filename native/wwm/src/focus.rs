@@ -3,7 +3,9 @@
 //! COM trick inline (no FocusBridge.dll).
 
 use std::ffi::c_void;
+use std::time::Instant;
 
+use log::debug;
 use windows::core::{Interface, GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{
@@ -11,10 +13,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FlashWindowEx, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-    FLASHWINFO, FLASHW_STOP, GWL_EXSTYLE, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOOWNERZORDER, WS_EX_TOOLWINDOW,
+    EnumWindows, FlashWindowEx, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, FLASHWINFO, FLASHW_STOP,
+    GWL_EXSTYLE, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOOWNERZORDER,
+    WS_EX_TOOLWINDOW,
 };
 
 use crate::vda::VirtualDesktopAccessor;
@@ -76,66 +78,66 @@ impl IApplicationViewCollection {
     }
 }
 
-struct FocusBridge {
-    _provider: IServiceProvider,
-    view: IApplicationView,
-}
-
-impl FocusBridge {
-    fn prepare(hwnd: HWND) -> Option<Self> {
-        unsafe {
-            let provider: IServiceProvider =
-                CoCreateInstance(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER).ok()?;
-            let collection: IApplicationViewCollection =
-                provider.QueryService(&IApplicationViewCollection::IID).ok()?;
-            let view = collection.GetViewForHwnd(hwnd).ok()?;
-
-            let unknown: IUnknown = provider.cast().ok()?;
-            let _ = CoAllowSetForegroundWindow(&unknown, None);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            );
-
-            Some(Self { _provider: provider, view })
-        }
-    }
-
-    fn commit(&self) -> bool {
-        unsafe { self.view.SetFocus().is_ok() }
-    }
-}
-
 pub struct FocusManager {
-    // Always available now that the COM is inlined.
-    _private: (),
+    provider: Option<IServiceProvider>,
+    collection: Option<IApplicationViewCollection>,
 }
 
 impl FocusManager {
     pub fn new() -> Self {
-        Self { _private: () }
+        Self {
+            provider: None,
+            collection: None,
+        }
     }
 
-    /// Stops the orange taskbar flash Windows starts when a foreground request
-    /// fails or a window is stranded on another desktop.
-    pub fn clear_all_flashes(&self) {
-        let mut hwnds: Vec<HWND> = Vec::new();
+    /// Pre-creates the Immersive Shell COM bridge at startup so the first
+    /// focus after a switch doesn't pay the `CoCreateInstance` cost.
+    pub fn warmup(&mut self) {
+        self.ensure_bridge();
+    }
+
+    /// Creates the Immersive Shell COM bridge once and reuses it for every
+    /// focus attempt. Creating it per attempt (`CoCreateInstance` +
+    /// `QueryService`) can block for hundreds of ms while the shell is busy.
+    fn ensure_bridge(&mut self) -> bool {
+        if self.provider.is_some() && self.collection.is_some() {
+            return true;
+        }
+
         unsafe {
-            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut hwnds as *mut Vec<HWND> as isize));
+            let provider: IServiceProvider =
+                match CoCreateInstance(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER) {
+                    Ok(provider) => provider,
+                    Err(_) => {
+                        debug!("FocusBridge CoCreateInstance failed");
+                        return false;
+                    }
+                };
+            let collection: IApplicationViewCollection =
+                match provider.QueryService(&IApplicationViewCollection::IID) {
+                    Ok(collection) => collection,
+                    Err(_) => {
+                        debug!("FocusBridge QueryService failed");
+                        return false;
+                    }
+                };
+            self.provider = Some(provider);
+            self.collection = Some(collection);
         }
-        for hwnd in hwnds {
-            clear_flash(hwnd);
-        }
+        true
+    }
+
+    /// Clears the flash on a single window. Much cheaper than enumerating every
+    /// top-level window, and the only window that can flash from a focus
+    /// attempt is the one we tried to focus.
+    pub fn clear_flash_for(&self, hwnd: HWND) {
+        clear_flash(hwnd);
     }
 
     /// Focuses a window belonging to the current desktop. Returns true once
     /// the foreground window is on the current desktop.
-    pub fn focus_current_desktop(&self, vd: &VirtualDesktopAccessor) -> bool {
+    pub fn focus_current_desktop(&mut self, vd: &VirtualDesktopAccessor) -> bool {
         let desktop = vd.current();
         let fg = unsafe { GetForegroundWindow() };
         if is_focusable(fg) && vd.window_desktop(fg.0 as isize) == desktop {
@@ -149,22 +151,98 @@ impl FocusManager {
         self.focus_window(target)
     }
 
-    /// Focuses a specific window, using the COM bridge with a fallback.
-    pub fn focus_window(&self, hwnd: HWND) -> bool {
-        if let Some(bridge) = FocusBridge::prepare(hwnd) {
-            if bridge.commit() {
-                return true;
-            }
+    /// Focuses a window on the requested desktop (by GUID), regardless of
+    /// whether Windows' "current desktop" query has caught up yet.
+    pub fn focus_desktop(&mut self, vd: &VirtualDesktopAccessor, target: u128) -> bool {
+        let started = Instant::now();
+        let fg = unsafe { GetForegroundWindow() };
+        debug!(
+            "focus_desktop start fg={fg:?} t={}ms",
+            started.elapsed().as_millis()
+        );
+        if is_focusable(fg) && vd.window_desktop_guid(fg.0 as isize) == Some(target) {
+            debug!(
+                "focus_desktop foreground already on target t={}ms",
+                started.elapsed().as_millis()
+            );
+            return true;
         }
 
-        // Fallback: release the foreground lock (classic Alt tap), then ask
-        // Windows to focus the target directly.
+        let Some(hwnd) = pick_target_guid(vd, target) else {
+            debug!(
+                "focus_desktop no target window t={}ms",
+                started.elapsed().as_millis()
+            );
+            return false;
+        };
+
+        debug!(
+            "focus_desktop picked {hwnd:?} t={}ms",
+            started.elapsed().as_millis()
+        );
+        self.focus_window(hwnd)
+    }
+
+    /// Focuses a specific window. The fast path uses a direct
+    /// `SetForegroundWindow` (the per-window COM `SetFocus` calls can block
+    /// for hundreds of ms while the shell is busy); the COM bridge is only
+    /// used as a fallback for windows that `SetForegroundWindow` can't focus.
+    pub fn focus_window(&mut self, hwnd: HWND) -> bool {
+        debug!("focus_window {hwnd:?}");
         unsafe {
+            if self.ensure_bridge() {
+                if let Some(provider) = &self.provider {
+                    if let Ok(unknown) = provider.cast::<IUnknown>() {
+                        let _ = CoAllowSetForegroundWindow(&unknown, None);
+                    }
+                }
+            }
+
+            // Release the foreground lock (classic Alt tap), then ask Windows
+            // to focus the target directly. This returns immediately.
             keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
             keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             let _ = SetForegroundWindow(hwnd);
         }
-        unsafe { GetForegroundWindow().0 == hwnd.0 }
+
+        if unsafe { GetForegroundWindow().0 == hwnd.0 } {
+            debug!("SetForegroundWindow focus ok for {hwnd:?}");
+            return true;
+        }
+
+        debug!("SetForegroundWindow failed, trying COM SetFocus for {hwnd:?}");
+        self.focus_com(hwnd)
+    }
+
+    /// Slow fallback using the cached Immersive Shell bridge.
+    fn focus_com(&mut self, hwnd: HWND) -> bool {
+        if !self.ensure_bridge() {
+            return false;
+        }
+        unsafe {
+            let provider = self.provider.as_ref().unwrap();
+            let collection = self.collection.as_ref().unwrap();
+            let Ok(view) = collection.GetViewForHwnd(hwnd) else {
+                debug!("GetViewForHwnd failed for {hwnd:?}");
+                return false;
+            };
+            let Ok(unknown) = provider.cast::<IUnknown>() else {
+                return false;
+            };
+            let _ = CoAllowSetForegroundWindow(&unknown, None);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+            let ok = view.SetFocus().is_ok();
+            debug!("FocusBridge commit={ok} for {hwnd:?}");
+            ok
+        }
     }
 }
 
@@ -199,6 +277,19 @@ fn pick_target(vd: &VirtualDesktopAccessor, desktop: i32) -> Option<HWND> {
     None
 }
 
+fn pick_target_guid(vd: &VirtualDesktopAccessor, target: u128) -> Option<HWND> {
+    let mut hwnds: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut hwnds as *mut Vec<HWND> as isize));
+    }
+    for hwnd in hwnds {
+        if is_focusable(hwnd) && vd.window_desktop_guid(hwnd.0 as isize) == Some(target) {
+            return Some(hwnd);
+        }
+    }
+    None
+}
+
 fn is_focusable(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return false;
@@ -212,15 +303,28 @@ fn is_focusable(hwnd: HWND) -> bool {
     if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
         return false;
     }
-    !window_text(hwnd).is_empty()
+    // Deliberately avoid GetWindowText here: it can block for hundreds of ms
+    // on a busy foreground window, which stalls post-switch focus. Class names
+    // are non-blocking and are enough to skip shell/hidden windows.
+    !is_shell_class(hwnd)
 }
 
-fn window_text(hwnd: HWND) -> String {
-    let len = unsafe { GetWindowTextLengthW(hwnd) };
-    if len <= 0 {
-        return String::new();
+fn is_shell_class(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if n == 0 {
+        return false;
     }
-    let mut buf = vec![0u16; len as usize + 1];
-    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..n as usize])
+    let class = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
+    matches!(
+        class.as_str(),
+        "shell_traywnd"
+            | "shell_secondarytraywnd"
+            | "progman"
+            | "workerw"
+            | "windows.ui.core.corewindow"
+            | "xamlexplorerhostislandwindow"
+            | "multitaskingviewframe"
+            | "foregroundstaging"
+    )
 }

@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
+use windows058::core::GUID;
 use windows058::Win32::Foundation::HWND as HWND058;
 
 #[derive(Clone)]
@@ -45,6 +46,21 @@ impl VirtualDesktopAccessor {
             .unwrap_or(-1)
     }
 
+    /// Stable identifier for the desktop a window currently belongs to.
+    pub fn window_desktop_guid(&self, hwnd: isize) -> Option<u128> {
+        let h = hwnd058(hwnd);
+        let guid = winvd::get_desktop_by_window(h).ok()?.get_id().ok()?;
+        Some(pack_guid(guid))
+    }
+
+    /// Stable identifier for a desktop index. GUIDs are used instead of
+    /// indices because empty-desktop pruning can shift indices while the
+    /// worker is waiting to focus.
+    pub fn desktop_guid(&self, desktop: i32) -> Option<u128> {
+        let guid = winvd::get_desktop(desktop as u32).get_id().ok()?;
+        Some(pack_guid(guid))
+    }
+
     #[allow(dead_code)]
     pub fn is_on_current(&self, hwnd: isize) -> bool {
         let h = hwnd058(hwnd);
@@ -64,6 +80,15 @@ impl VirtualDesktopAccessor {
 
 fn hwnd058(hwnd: isize) -> HWND058 {
     HWND058(hwnd as *mut c_void)
+}
+
+fn pack_guid(guid: GUID) -> u128 {
+    let mut bytes = [0u8; 16];
+    bytes[0..4].copy_from_slice(&guid.data1.to_le_bytes());
+    bytes[4..6].copy_from_slice(&guid.data2.to_le_bytes());
+    bytes[6..8].copy_from_slice(&guid.data3.to_le_bytes());
+    bytes[8..16].copy_from_slice(&guid.data4);
+    u128::from_le_bytes(bytes)
 }
 
 /// Walks up from the exe directory looking for a file beside the checkout.

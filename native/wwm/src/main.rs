@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use log::info;
+use log::{debug, info};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -82,12 +82,15 @@ fn worker(
 
     let mut tiler = tiling::Tiler::new((*vd).clone(), &config, desktop_lock);
     tiler.tile_all();
-    let focus = FocusManager::new();
+    let mut focus = FocusManager::new();
+    focus.warmup();
 
     let tile_interval = Duration::from_millis(tiler.interval_ms());
     let focus_timeout = Duration::from_millis(800);
     let mut last_tile = Instant::now();
     let mut focus_until: Option<Instant> = None;
+    let mut focus_target: Option<u128> = None;
+    let mut focus_since: Option<Instant> = None;
 
     loop {
         let now = Instant::now();
@@ -100,16 +103,18 @@ fn worker(
 
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                Command::FocusAfterSwitch => {
+                Command::FocusAfterSwitch(target) => {
                     // Tile the new desktop immediately instead of waiting for
                     // the next tile poll.
                     tiler.tile_current();
                     last_tile = Instant::now();
-                    focus.clear_all_flashes();
+                    focus.clear_flash_for(unsafe { GetForegroundWindow() });
+                    focus_target = target;
                     focus_until = Some(Instant::now() + focus_timeout);
+                    focus_since = Some(Instant::now());
                 }
                 Command::Focus(dir) => {
-                    focus_directional(&tiler, &focus, &vd, dir);
+                    focus_directional(&tiler, &mut focus, &vd, dir);
                 }
                 Command::Reorder(dir) => {
                     tiler.move_focused(dir);
@@ -126,11 +131,31 @@ fn worker(
         if let Some(until) = focus_until {
             if now > until {
                 focus_until = None;
+                focus_target = None;
+                focus_since = None;
             } else {
-                let done = focus.focus_current_desktop(&vd);
-                focus.clear_all_flashes();
+                // Focus a window on the desktop we asked to switch to, rather
+                // than whatever `vd.current()` reports at this instant. During
+                // rapid 1->2->1 switching `vd.current()` can briefly still be
+                // desktop 2; focusing that is what makes desktop 2's taskbar
+                // button appear on desktop 1.
+                debug!(
+                    "focus block entry elapsed_ms={}",
+                    focus_since.map(|s| s.elapsed().as_millis()).unwrap_or(0)
+                );
+                let done = match focus_target {
+                    Some(target) => focus.focus_desktop(&vd, target),
+                    None => focus.focus_current_desktop(&vd),
+                };
+                focus.clear_flash_for(unsafe { GetForegroundWindow() });
+                debug!(
+                    "focus attempt done={done} target={focus_target:?} elapsed_ms={}",
+                    focus_since.map(|s| s.elapsed().as_millis()).unwrap_or(0)
+                );
                 if done {
                     focus_until = None;
+                    focus_target = None;
+                    focus_since = None;
                 }
             }
         }
@@ -141,7 +166,7 @@ fn worker(
 
 fn focus_directional(
     tiler: &tiling::Tiler,
-    focus: &FocusManager,
+    focus: &mut FocusManager,
     vd: &VirtualDesktopAccessor,
     dir: Direction,
 ) {

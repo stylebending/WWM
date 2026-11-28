@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::sync::{mpsc::Sender, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use log::{debug, info};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
@@ -38,7 +39,12 @@ thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     static KEYBINDS: RefCell<Option<Vec<Keybind>>> = const { RefCell::new(None) };
     static DESKTOP_LOCK: RefCell<Option<Arc<Mutex<()>>>> = const { RefCell::new(None) };
+    /// Debounced focus command for a switch. Rapid 1->2->1 switches collapse
+    /// into a single focus on the final desktop.
+    static PENDING_FOCUS: RefCell<Option<(Option<u128>, Instant)>> = const { RefCell::new(None) };
 }
+
+const FOCUS_DEBOUNCE_MS: u64 = 50;
 
 pub fn run(
     vd: VirtualDesktopAccessor,
@@ -140,10 +146,16 @@ fn dispatch(action: Action) {
                         std::thread::sleep(std::time::Duration::from_millis(120));
                     }
 
+                    let target = vd.desktop_guid(n);
                     let ok = vd.go_to(n);
                     info!("switch to desktop {n} -> ok={ok}");
                     if ok {
-                        send_worker(Command::FocusAfterSwitch);
+                        PENDING_FOCUS.with(|p| {
+                            *p.borrow_mut() = Some((
+                                target,
+                                Instant::now() + Duration::from_millis(FOCUS_DEBOUNCE_MS),
+                            ));
+                        });
                     }
                 });
             }
@@ -241,6 +253,22 @@ fn message_loop() {
         let pending: Vec<Action> = PENDING.with(|q| q.borrow_mut().drain(..).collect());
         for action in pending {
             dispatch(action);
+        }
+
+        // Send the debounced focus command once the switches have settled, so
+        // a rapid 1->2->1 burst produces a single focus on the final desktop.
+        let focus = PENDING_FOCUS.with(|p| {
+            let mut guard = p.borrow_mut();
+            match *guard {
+                Some((target, deadline)) if Instant::now() >= deadline => {
+                    *guard = None;
+                    Some(target)
+                }
+                _ => None,
+            }
+        });
+        if let Some(target) = focus {
+            send_worker(Command::FocusAfterSwitch(target));
         }
 
         // Auto-hide the overlay after its timeout.

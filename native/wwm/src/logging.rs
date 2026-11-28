@@ -5,12 +5,14 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use log::{LevelFilter, Metadata, Record, SetLoggerError};
 
 struct Logger {
     max_level: LevelFilter,
     file: Mutex<Option<File>>,
+    start: Instant,
 }
 
 impl log::Log for Logger {
@@ -20,7 +22,14 @@ impl log::Log for Logger {
 
     fn log(&self, record: &Record) {
         if self.enabled(record.metadata()) {
-            let line = format!("[{}] {}\n", record.level(), record.args());
+            let ms = self.start.elapsed().as_millis();
+            let line = format!(
+                "[{:>8}ms][{:?}][{}] {}\n",
+                ms,
+                std::thread::current().id(),
+                record.level(),
+                record.args()
+            );
             if let Ok(mut guard) = self.file.lock() {
                 if let Some(f) = guard.as_mut() {
                     let _ = f.write_all(line.as_bytes());
@@ -57,6 +66,7 @@ pub fn init() -> Result<(), SetLoggerError> {
     let logger: &'static Logger = Box::leak(Box::new(Logger {
         max_level: filter,
         file: Mutex::new(file),
+        start: Instant::now(),
     }));
     log::set_logger(logger)?;
     log::set_max_level(filter);

@@ -17,7 +17,10 @@ impl Direction {
 
 pub enum Command {
     /// A desktop switch just happened: stop flashes and focus the new desktop.
-    FocusAfterSwitch,
+    /// Carries the GUID of the desktop we asked to switch to (as a u128) so
+    /// the worker focuses a window on that desktop instead of trusting
+    /// Windows' "current desktop" query during the transition.
+    FocusAfterSwitch(Option<u128>),
     /// Move focus to the previous/next tiled window.
     Focus(Direction),
     /// Move the focused window in the tile order.
