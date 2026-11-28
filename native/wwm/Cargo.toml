@@ -1,6 +1,6 @@
 [package]
 name = "wwm"
-version = "0.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "Native Rust port of Windows Workspace Manager (phase 1: skeleton, virtual-desktop bindings, hotkeys)"
 license = "MIT"
