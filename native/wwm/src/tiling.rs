@@ -21,11 +21,11 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WS_CAPTION, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::commands::Direction;
@@ -551,6 +551,12 @@ impl Tiler {
     }
 
     fn is_excluded(&self, hwnd: HWND) -> bool {
+        // Standard dialogs (MessageBox, TaskDialog, common file dialogs, app
+        // modal dialogs) and owned popups float instead of joining the tile
+        // split; see is_system_dialog / is_owned below.
+        if is_system_dialog(hwnd) || is_owned(hwnd) {
+            return true;
+        }
         let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
             return true;
@@ -615,6 +621,20 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let windows = &mut *(lparam.0 as *mut Vec<HWND>);
     windows.push(hwnd);
     BOOL(1)
+}
+
+/// Every standard Win32 dialog (MessageBox, TaskDialog, common file dialogs,
+/// Explorer's confirmation prompts, app modal dialogs) uses this class.
+fn is_system_dialog(hwnd: HWND) -> bool {
+    class_name(hwnd)
+        .map(|c| c.eq_ignore_ascii_case("#32770"))
+        .unwrap_or(false)
+}
+
+/// Windows owned by another window are popups/dialogs, not independent app
+/// windows, so they are left floating rather than tiled.
+fn is_owned(hwnd: HWND) -> bool {
+    unsafe { GetWindow(hwnd, GW_OWNER).is_ok() }
 }
 
 fn class_name(hwnd: HWND) -> Option<String> {
