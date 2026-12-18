@@ -137,6 +137,11 @@ Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
   `LockWorkStation()` API. WWM's `lock` action (`Win+Alt+L`) therefore uses a
   session disconnect instead, which is slower (~2s). This is the inherent
   tradeoff of keeping the vim-style `Win+L` (focus right) binding.
+- **The cursor can be invisible after unlocking.** Because the lock is a
+  session disconnect, Windows sometimes leaves the mouse cursor hidden after
+  you log back in. If that happens, press `Ctrl+Alt+Del`, wiggle the mouse,
+  then press `Esc` to dismiss the screen — the cursor reappears. This is a
+  known Windows quirk of session-disconnect locks.
 - `wwm.toml` is hot-reloaded: save the file and changes (keybinds, tiling
   settings, and the `disable_lock_workstation` toggle) apply within about a
   second without restarting WWM.
