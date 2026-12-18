@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use log::{debug, info};
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -23,13 +23,17 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, MINMAXINFO, SendMessageTimeoutW,
+    SMTO_ABORTIFHUNG, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::commands::Direction;
 use crate::vda::VirtualDesktopAccessor;
+
+/// Master ratio clamp range for runtime adjustment.
+const RATIO_MIN: f64 = 0.05;
+const RATIO_MAX: f64 = 0.95;
 
 fn hwnd_from(h: isize) -> HWND {
     HWND(h as *mut c_void)
@@ -38,11 +42,13 @@ fn hwnd_from(h: isize) -> HWND {
 pub struct Tiler {
     vd: VirtualDesktopAccessor,
     desktop_lock: Arc<Mutex<()>>,
-    tile_order: HashMap<(i32, isize), Vec<isize>>,
+    tile_order: HashMap<(u128, isize), Vec<isize>>,
     owned: HashSet<isize>,
     floating: HashSet<isize>,
     tiled: HashSet<isize>,
     master_ratio: f64,
+    master_on_right: bool,
+    ratio_overrides: HashMap<(u128, isize), f64>,
     min_tile_width: i32,
     min_tile_height: i32,
     gap: i32,
@@ -66,6 +72,8 @@ impl Tiler {
             floating: HashSet::new(),
             tiled: HashSet::new(),
             master_ratio: config.master_ratio,
+            master_on_right: config.master_on_right,
+            ratio_overrides: HashMap::new(),
             min_tile_width: config.min_tile_width,
             min_tile_height: config.min_tile_height,
             gap: config.gap,
@@ -159,7 +167,10 @@ impl Tiler {
         let id = hwnd.0 as isize;
         let desktop = self.vd.current();
         let monitor = self.monitor_for_window(hwnd);
-        let key = (desktop, monitor);
+        let Some(guid) = self.vd.desktop_guid(desktop) else {
+            return;
+        };
+        let key = (guid, monitor);
 
         if !self.tile_order.contains_key(&key) {
             self.tile_desktop(desktop);
@@ -260,14 +271,48 @@ impl Tiler {
         self.place(hwnd, x, y, w, h);
     }
 
+    /// Runtime master-ratio adjustment (Win+[ / Win+]). Applies to the focused
+    /// window's desktop + monitor and is remembered for the session only.
+    pub fn adjust_ratio(&mut self, delta: f64) {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return;
+        }
+        let desktop = self.vd.current();
+        let Some(guid) = self.vd.desktop_guid(desktop) else {
+            return;
+        };
+        let monitor = self.monitor_for_window(hwnd);
+        let current = self.ratio_for(guid, monitor);
+        let mut next = (current + delta).clamp(RATIO_MIN, RATIO_MAX);
+
+        // Don't let the stored ratio run past what's actually renderable
+        // (per-window minimums): otherwise reversing direction has to climb
+        // back through a dead zone and feels delayed.
+        if let Some((lo, hi)) = self.effective_ratio_bounds(desktop, monitor) {
+            next = next.clamp(lo, hi);
+        }
+
+        self.ratio_overrides.insert((guid, monitor), next);
+        self.tile_current();
+    }
+
+    fn ratio_for(&self, guid: u128, monitor: isize) -> f64 {
+        self.ratio_overrides
+            .get(&(guid, monitor))
+            .copied()
+            .unwrap_or(self.master_ratio)
+    }
+
     fn tile_desktop(&mut self, desktop: i32) {
         self.prune_stale_handles();
+        let guid = self.vd.desktop_guid(desktop);
         let windows = self.collect_windows(desktop);
         debug!("tile desktop {desktop}: {} windows", windows.len());
         let by_monitor = self.group_by_monitor(&windows);
 
         for (monitor, wins) in by_monitor {
-            let ordered = self.apply_order(desktop, monitor, wins);
+            let ordered = self.apply_order(guid, monitor, wins);
 
             if ordered.len() == 1 {
                 let hwnd = hwnd_from(ordered[0]);
@@ -294,7 +339,7 @@ impl Tiler {
             }
 
             if let Some(work) = monitor_work_area(HMONITOR(monitor as *mut c_void)) {
-                self.layout(ordered, work);
+                self.layout(ordered, work, guid, monitor);
             }
         }
     }
@@ -385,8 +430,13 @@ impl Tiler {
         by_monitor
     }
 
-    fn apply_order(&mut self, desktop: i32, monitor: isize, windows: Vec<isize>) -> Vec<isize> {
-        let key = (desktop, monitor);
+    /// Order `windows` the same way `apply_order` does, without mutating
+    /// `tile_order`. Used to compute layout bounds before tiling.
+    fn order_windows(&self, guid: Option<u128>, monitor: isize, windows: &[isize]) -> Vec<isize> {
+        let Some(guid) = guid else {
+            return windows.to_vec();
+        };
+        let key = (guid, monitor);
         let old = self.tile_order.get(&key).cloned().unwrap_or_default();
 
         let mut result: Vec<isize> = Vec::new();
@@ -395,17 +445,63 @@ impl Tiler {
                 result.push(*h);
             }
         }
-        for h in &windows {
+        for h in windows {
             if !result.contains(h) {
                 result.push(*h);
             }
         }
-
-        self.tile_order.insert(key, result.clone());
         result
     }
 
-    fn layout(&mut self, windows: Vec<isize>, work: RECT) {
+    fn apply_order(&mut self, guid: Option<u128>, monitor: isize, windows: Vec<isize>) -> Vec<isize> {
+        let result = self.order_windows(guid, monitor, &windows);
+        if let Some(guid) = guid {
+            self.tile_order.insert((guid, monitor), result.clone());
+        }
+        result
+    }
+
+    /// (min, max) master width for ordered windows within a work area,
+    /// respecting each window's own minimum size.
+    fn master_width_range(&self, windows: &[isize], work: RECT) -> (i32, i32) {
+        let gap = self.gap;
+        let area_w = (work.right - work.left) - gap * 2;
+        let master_min = self
+            .min_tile_width
+            .max(min_track_size(hwnd_from(windows[0])).0);
+        let stack_min = windows[1..]
+            .iter()
+            .map(|h| min_track_size(hwnd_from(*h)).0)
+            .fold(self.min_tile_width, i32::max);
+        let max_master = area_w - gap - stack_min;
+        (master_min, max_master)
+    }
+
+    /// Effective [min, max] master ratio for a desktop + monitor, accounting
+    /// for per-window minimum widths. `None` when it's not a 2+ window split.
+    fn effective_ratio_bounds(&self, desktop: i32, monitor: isize) -> Option<(f64, f64)> {
+        let work = monitor_work_area(HMONITOR(monitor as *mut c_void))?;
+        let gap = self.gap;
+        let area_w = (work.right - work.left) - gap * 2;
+        let denom = area_w - gap;
+        if denom <= 0 {
+            return None;
+        }
+        let denom = denom as f64;
+
+        let guid = self.vd.desktop_guid(desktop)?;
+        let windows = self.collect_windows(desktop);
+        let by_monitor = self.group_by_monitor(&windows);
+        let wins = by_monitor.get(&monitor)?;
+        let ordered = self.order_windows(Some(guid), monitor, wins);
+        if ordered.len() < 2 {
+            return None;
+        }
+        let (master_min, max_master) = self.master_width_range(&ordered, work);
+        Some((master_min as f64 / denom, max_master as f64 / denom))
+    }
+
+    fn layout(&mut self, windows: Vec<isize>, work: RECT, guid: Option<u128>, monitor: isize) {
         let count = windows.len();
         if count == 0 {
             return;
@@ -429,18 +525,29 @@ impl Tiler {
         let area_w = area_right - area_left;
         let area_h = area_bottom - area_top;
 
-        let max_master = area_w - gap - self.min_tile_width;
-        let master_w = if max_master < self.min_tile_width {
-            // Not enough room for a gap and two minimum-size tiles.
+        let ratio = match guid {
+            Some(g) => self.ratio_for(g, monitor),
+            None => self.master_ratio,
+        };
+
+        let (master_min_w, max_master) = self.master_width_range(&windows, work);
+        let master_w = if max_master < master_min_w {
+            // Not enough room to fit both the master and stack minimums.
             area_w / 2
         } else {
-            (((area_w - gap) as f64 * self.master_ratio).round() as i32)
-                .clamp(self.min_tile_width, max_master)
+            (((area_w - gap) as f64 * ratio).round() as i32)
+                .clamp(master_min_w, max_master)
         };
-        let stack_x = area_left + master_w + gap;
-        let stack_w = area_right - stack_x;
 
-        self.place(hwnd_from(windows[0]), area_left, area_top, master_w, area_h);
+        let (master_x, stack_x, stack_w) = if self.master_on_right {
+            let master_x = area_right - master_w;
+            (master_x, area_left, master_x - gap - area_left)
+        } else {
+            let stack_x = area_left + master_w + gap;
+            (area_left, stack_x, area_right - stack_x)
+        };
+
+        self.place(hwnd_from(windows[0]), master_x, area_top, master_w, area_h);
 
         let stack_count = count - 1;
         let total_gap = gap * (stack_count as i32 - 1);
@@ -725,6 +832,25 @@ fn frame_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
         classic.right - frame.right,
         classic.bottom - frame.bottom,
     )
+}
+
+/// Queries a window's minimum resizable size via `WM_GETMINMAXINFO`.
+/// Uses a short timeout so a hung window can't stall the tiler; returns
+/// `(0, 0)` when the window reports none (or doesn't answer in time).
+fn min_track_size(hwnd: HWND) -> (i32, i32) {
+    let mut mmi = MINMAXINFO::default();
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            0x0024, // WM_GETMINMAXINFO
+            WPARAM(0),
+            LPARAM(&mut mmi as *mut MINMAXINFO as isize),
+            SMTO_ABORTIFHUNG,
+            100,
+            None,
+        );
+    }
+    (mmi.ptMinTrackSize.x.max(0), mmi.ptMinTrackSize.y.max(0))
 }
 
 fn monitor_work_area(monitor: HMONITOR) -> Option<RECT> {

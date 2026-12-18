@@ -125,6 +125,9 @@ fn worker(
                 Command::Snap(dir) => {
                     tiler.snap(dir);
                 }
+                Command::AdjustRatio(delta) => {
+                    tiler.adjust_ratio(delta);
+                }
             }
         }
 

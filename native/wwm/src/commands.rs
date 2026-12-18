@@ -29,4 +29,6 @@ pub enum Command {
     ToggleFloat,
     /// Snap the focused window to a half of its monitor (marks it floating).
     Snap(Direction),
+    /// Adjust the master ratio for the focused window's desktop + monitor.
+    AdjustRatio(f64),
 }

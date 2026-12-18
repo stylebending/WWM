@@ -44,6 +44,7 @@ The executable is `native\wwm\target\release\wwm.exe` (~400 KB).
 | `Win+H` / `Win+J` / `Win+K` / `Win+L` | Focus previous / down / up / next tile |
 | `Win+Shift+H/J/K/L` | Reorder the focused tile |
 | `Win+Ctrl+H/J/K/L` | Snap the focused window left/right/top/bottom |
+| `Win+[` / `Win+]` | Decrease / increase the master column ratio |
 | `Win+Shift+Space` | Toggle the focused window floating/tiled |
 | `Win+Space` | Show the workspace overlay |
 | `Win+Q` | Close the focused window |
@@ -60,7 +61,8 @@ sections are optional; missing entries use the defaults baked into the binary.
 
 ```toml
 [tiling]
-master_ratio = 0.5          # master column width fraction
+master_ratio = 0.5          # master column width fraction (default; Win+[ / Win+] adjust it live)
+master_side = "left"       # master column side: "left" (default) or "right"
 tile_interval_ms = 250      # tiler poll interval
 min_tile_width = 160
 min_tile_height = 120
@@ -80,7 +82,8 @@ duration_ms = 1100
 ```
 
 Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
-`snap <dir>`, `float`, `overlay`, `close`, `maximize`, `quit`, and
+`snap <dir>`, `ratio <delta>` (nudges the master ratio by a fraction, e.g.
+`ratio -0.05`), `float`, `overlay`, `close`, `maximize`, `quit`, and
 `run <command>` (a PATH executable, an App Paths entry such as
 `brave.exe`, or a full path).
 
@@ -90,8 +93,15 @@ Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
   make them float by default (`Win+Shift+Space` still toggles either way).
 - **One window** on a monitor is maximized when `gap = 0`; with a gap it is
   inset from the work area by that many pixels.
-- **Two or more** split into a master column (left) plus a stack (right),
-  using the monitor work area (a visible taskbar is never overlapped).
+- **Two or more** split into a master column plus a stack, using the monitor
+  work area (a visible taskbar is never overlapped). The master column sits on
+  the configured `master_side` (left by default); its width is `master_ratio`
+  of the work area, adjustable at runtime with `Win+[` / `Win+]`. The ratio is
+  remembered per desktop + monitor for the session. The divider is resized
+  with `Win+[` / `Win+]` only — it cannot be dragged with the mouse.
+- Each window's own minimum size (reported via `WM_GETMINMAXINFO`) is
+  respected, so an app that can't shrink further stops at its natural minimum
+  instead of being overlapped by its neighbour.
 - `gap` controls both the outer margin and the gap between tiles (0 = gapless).
 - Empty non-current workspaces are deleted automatically; the current
   workspace is kept so you can still launch a window into it.

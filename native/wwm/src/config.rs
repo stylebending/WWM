@@ -8,6 +8,9 @@ use serde::Deserialize;
 use crate::commands::Direction;
 use crate::vda::find_file_upward;
 
+/// Master-ratio change per `Win+[` / `Win+]` press.
+const RATIO_STEP: f64 = 0.05;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mods {
     pub win: bool,
@@ -23,6 +26,7 @@ pub enum Action {
     Focus(Direction),
     Reorder(Direction),
     Snap(Direction),
+    RatioDelta(f64),
     Float,
     Overlay,
     Close,
@@ -40,6 +44,7 @@ pub struct Keybind {
 
 pub struct Config {
     pub master_ratio: f64,
+    pub master_on_right: bool,
     pub tile_interval_ms: u64,
     pub min_tile_width: i32,
     pub min_tile_height: i32,
@@ -99,6 +104,10 @@ impl Config {
             keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: true, alt: false }, vk, action: Action::Snap(dir) });
         }
 
+        // Master ratio adjustment (Win+[ / Win+]).
+        keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 0xDB, action: Action::RatioDelta(-RATIO_STEP) });
+        keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 0xDD, action: Action::RatioDelta(RATIO_STEP) });
+
         keybinds.push(Keybind { mods: Mods { win: true, shift: true, ctrl: false, alt: false }, vk: 0x20, action: Action::Float });
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 0x20, action: Action::Overlay });
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 'Q' as u32, action: Action::Close });
@@ -112,6 +121,7 @@ impl Config {
 
         Self {
             master_ratio: 0.5,
+            master_on_right: false,
             tile_interval_ms: 250,
             min_tile_width: 160,
             min_tile_height: 120,
@@ -142,6 +152,16 @@ impl Config {
     fn apply(&mut self, raw: RawConfig) {
         if let Some(t) = raw.tiling {
             if let Some(v) = t.master_ratio { self.master_ratio = v; }
+            if let Some(v) = t.master_side {
+                self.master_on_right = match v.to_ascii_lowercase().as_str() {
+                    "right" => true,
+                    "left" => false,
+                    _ => {
+                        debug!("ignoring unknown tiling.master_side {v}");
+                        self.master_on_right
+                    }
+                };
+            }
             if let Some(v) = t.tile_interval_ms { self.tile_interval_ms = v; }
             if let Some(v) = t.min_tile_width { self.min_tile_width = v; }
             if let Some(v) = t.min_tile_height { self.min_tile_height = v; }
@@ -186,6 +206,7 @@ struct RawConfig {
 #[derive(Deserialize)]
 struct RawTiling {
     master_ratio: Option<f64>,
+    master_side: Option<String>,
     tile_interval_ms: Option<u64>,
     min_tile_width: Option<i32>,
     min_tile_height: Option<i32>,
@@ -227,6 +248,8 @@ fn parse_key(key: &str) -> Option<u32> {
         "escape" | "esc" => Some(0x1B),
         "tab" => Some(0x09),
         "enter" | "return" => Some(0x0D),
+        "[" => Some(0xDB), // VK_OEM_4
+        "]" => Some(0xDD), // VK_OEM_6
         _ => {
             let c = key.chars().next()?;
             if c.is_ascii_digit() {
@@ -249,6 +272,7 @@ fn parse_action(spec: &str) -> Option<Action> {
         "focus" => parts.next().and_then(parse_dir).map(Action::Focus),
         "reorder" => parts.next().and_then(parse_dir).map(Action::Reorder),
         "snap" => parts.next().and_then(parse_dir).map(Action::Snap),
+        "ratio" => parts.next()?.parse::<f64>().ok().map(Action::RatioDelta),
         "float" => Some(Action::Float),
         "overlay" => Some(Action::Overlay),
         "close" => Some(Action::Close),

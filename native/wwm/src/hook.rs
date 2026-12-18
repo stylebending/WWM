@@ -181,6 +181,7 @@ fn dispatch(action: Action) {
             Action::Reorder(dir) => send_worker(Command::Reorder(dir)),
             Action::Float => send_worker(Command::ToggleFloat),
             Action::Snap(dir) => send_worker(Command::Snap(dir)),
+            Action::RatioDelta(delta) => send_worker(Command::AdjustRatio(delta)),
             Action::Overlay => {
                 let text = format!("WORKSPACE {} of {}", vd.current() + 1, vd.count());
                 OVERLAY.with(|o| {
