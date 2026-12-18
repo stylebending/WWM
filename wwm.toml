@@ -35,6 +35,13 @@ class_names = [
 [overlay]
 duration_ms = 1100
 
+[system]
+# OPT-IN: free Win+L for WWM's "focus right" binding. false (default) = Win+L
+# locks Windows as normal; true = Win+L belongs to WWM and Win+Alt+L locks
+# with a ~2s delay. The registry key is admin-only, so a change pops a
+# one-time UAC prompt; when the value already matches, WWM does nothing.
+disable_lock_workstation = true
+
 # Keybinds. Format: "mods+key" = "action".
 # Mods: win, shift, ctrl, alt. Key: a letter/digit, or space/escape/tab/enter.
 [keybinds]
@@ -83,6 +90,7 @@ duration_ms = 1100
 "win+q" = "close"
 "win+f" = "maximize"
 "win+ctrl+escape" = "quit"
+"win+alt+l" = "lock"
 
 # App launchers. "run <command>" launches via the shell (PATH, App Paths, or full path).
 "win+b" = "run brave.exe"

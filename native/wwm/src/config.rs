@@ -1,6 +1,7 @@
 //! Configuration: `wwm.toml` beside the repo root (or defaults when absent).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use log::debug;
 use serde::Deserialize;
@@ -32,6 +33,7 @@ pub enum Action {
     Close,
     Maximize,
     Quit,
+    Lock,
     Run(String),
 }
 
@@ -51,15 +53,22 @@ pub struct Config {
     pub gap: i32,
     pub default_float: bool,
     pub overlay_ms: u64,
+    pub disable_lock_workstation: bool,
     pub float_process_names: Vec<String>,
     pub float_class_names: Vec<String>,
     pub keybinds: Vec<Keybind>,
 }
 
+/// The resolved `wwm.toml` path, used both for loading and for watching
+/// (hot-reload).
+pub fn config_path() -> Option<PathBuf> {
+    find_file_upward("wwm.toml")
+}
+
 impl Config {
     pub fn load() -> Self {
         let mut cfg = Self::defaults();
-        if let Some(path) = find_file_upward("wwm.toml") {
+        if let Some(path) = config_path() {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 match toml::from_str::<RawConfig>(&text) {
                     Ok(raw) => {
@@ -113,6 +122,7 @@ impl Config {
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 'Q' as u32, action: Action::Close });
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 'F' as u32, action: Action::Maximize });
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: true, alt: false }, vk: 0x1B, action: Action::Quit });
+        keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: true }, vk: 'L' as u32, action: Action::Lock });
 
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 'B' as u32, action: Action::Run("brave.exe".into()) });
         keybinds.push(Keybind { mods: Mods { win: true, shift: false, ctrl: false, alt: false }, vk: 'E' as u32, action: Action::Run("explorer.exe".into()) });
@@ -128,6 +138,7 @@ impl Config {
             gap: 0,
             default_float: false,
             overlay_ms: 1100,
+            disable_lock_workstation: false,
             float_process_names: vec![
                 "applicationframehost.exe".into(),
                 "shellexperiencehost.exe".into(),
@@ -184,6 +195,9 @@ impl Config {
         if let Some(o) = raw.overlay {
             if let Some(v) = o.duration_ms { self.overlay_ms = v; }
         }
+        if let Some(s) = raw.system {
+            if let Some(v) = s.disable_lock_workstation { self.disable_lock_workstation = v; }
+        }
         if let Some(map) = raw.keybinds {
             for (spec, action) in map {
                 if let (Some((mods, vk)), Some(action)) = (parse_mods_key(&spec), parse_action(&action)) {
@@ -200,6 +214,7 @@ struct RawConfig {
     tiling: Option<RawTiling>,
     float: Option<RawFloat>,
     overlay: Option<RawOverlay>,
+    system: Option<RawSystem>,
     keybinds: Option<HashMap<String, String>>,
 }
 
@@ -223,6 +238,11 @@ struct RawFloat {
 #[derive(Deserialize)]
 struct RawOverlay {
     duration_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawSystem {
+    disable_lock_workstation: Option<bool>,
 }
 
 fn parse_mods_key(spec: &str) -> Option<(Mods, u32)> {
@@ -278,6 +298,7 @@ fn parse_action(spec: &str) -> Option<Action> {
         "close" => Some(Action::Close),
         "maximize" => Some(Action::Maximize),
         "quit" => Some(Action::Quit),
+        "lock" => Some(Action::Lock),
         "run" => {
             let rest = parts.collect::<Vec<_>>().join(" ");
             if rest.is_empty() { None } else { Some(Action::Run(rest)) }

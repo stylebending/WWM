@@ -11,6 +11,7 @@ mod commands;
 mod config;
 mod focus;
 mod hook;
+mod lockpolicy;
 mod logging;
 mod overlay;
 mod tiling;
@@ -32,6 +33,15 @@ use vda::VirtualDesktopAccessor;
 fn main() {
     logging::init().expect("init logger");
 
+    // Elevated helper run: write the DisableLockWorkstation policy and exit.
+    if let Some(pos) = std::env::args().position(|a| a == "--wwm-set-disable-lock") {
+        let value = std::env::args()
+            .nth(pos + 1)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1);
+        std::process::exit(if lockpolicy::write(value) { 0 } else { 1 });
+    }
+
     // Match DWM's coordinate space (per-monitor DPI aware).
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwareness(
@@ -47,6 +57,10 @@ fn main() {
     let vd = Arc::new(VirtualDesktopAccessor::load().expect("virtual desktop COM unavailable"));
 
     let config = config::Config::load();
+    let config_path = config::config_path();
+
+    lockpolicy::ensure(config.disable_lock_workstation);
+
     info!(
         "WWM native: {} virtual desktops, current {}",
         vd.count(),
@@ -67,7 +81,7 @@ fn main() {
     let worker_lock = desktop_lock.clone();
     std::thread::spawn(move || worker(worker_vd, worker_rx, config, worker_lock));
 
-    hook::run((*vd).clone(), worker_tx, keybinds, overlay_ms, desktop_lock);
+    hook::run((*vd).clone(), worker_tx, keybinds, overlay_ms, desktop_lock, config_path);
 }
 
 fn worker(
@@ -85,7 +99,7 @@ fn worker(
     let mut focus = FocusManager::new();
     focus.warmup();
 
-    let tile_interval = Duration::from_millis(tiler.interval_ms());
+    let mut tile_interval = Duration::from_millis(tiler.interval_ms());
     let focus_timeout = Duration::from_millis(800);
     let mut last_tile = Instant::now();
     let mut focus_until: Option<Instant> = None;
@@ -127,6 +141,10 @@ fn worker(
                 }
                 Command::AdjustRatio(delta) => {
                     tiler.adjust_ratio(delta);
+                }
+                Command::Reload(cfg) => {
+                    tiler.update_config(&cfg);
+                    tile_interval = Duration::from_millis(tiler.interval_ms());
                 }
             }
         }

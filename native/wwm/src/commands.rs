@@ -27,8 +27,10 @@ pub enum Command {
     Reorder(Direction),
     /// Toggle the focused window between floating and tiled.
     ToggleFloat,
-    /// Snap the focused window to a half of its monitor (marks it floating).
+    /// Move the focused window to an edge of the tile order (stays tiled).
     Snap(Direction),
     /// Adjust the master ratio for the focused window's desktop + monitor.
     AdjustRatio(f64),
+    /// Apply a hot-reloaded config (tiling/float settings).
+    Reload(Box<crate::config::Config>),
 }

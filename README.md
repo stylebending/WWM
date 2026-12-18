@@ -43,7 +43,8 @@ The executable is `native\wwm\target\release\wwm.exe` (~400 KB).
 | `Win+Shift+1..9`, `Win+Shift+0` | Move the focused window to a workspace (creates it if missing) |
 | `Win+H` / `Win+J` / `Win+K` / `Win+L` | Focus previous / down / up / next tile |
 | `Win+Shift+H/J/K/L` | Reorder the focused tile |
-| `Win+Ctrl+H/J/K/L` | Snap the focused window left/right/top/bottom |
+| `Win+Ctrl+H/J/K/L` | Snap the focused tile to an edge (left/up = master, right/down = bottom of stack) |
+| `Win+Alt+L` | Lock the workstation (~2s) |
 | `Win+[` / `Win+]` | Decrease / increase the master column ratio |
 | `Win+Shift+Space` | Toggle the focused window floating/tiled |
 | `Win+Space` | Show the workspace overlay |
@@ -51,6 +52,11 @@ The executable is `native\wwm\target\release\wwm.exe` (~400 KB).
 | `Win+F` | Toggle maximize/restore |
 | `Win+B` / `Win+E` / `Win+T` / `Win+N` | Launch Brave / Explorer / Terminal / Notepad |
 | `Win+Ctrl+Esc` | Quit |
+
+> **Note:** `Win+L` (focus next tile) is **opt-in**. By default Windows still
+> locks on `Win+L`. Set `disable_lock_workstation = true` (see Configuration)
+> to free `Win+L` for WWM; this also makes `Win+Alt+L` lock with a ~2 second
+> delay (see Notes).
 
 All keybindings are configurable (see below).
 
@@ -75,15 +81,23 @@ process_names = ["ApplicationFrameHost.exe", "..."]
 [overlay]
 duration_ms = 1100
 
+[system]
+# OPT-IN: free Win+L for WWM's "focus right" binding. false (default) = Win+L
+# locks Windows as normal; true = Win+L belongs to WWM and Win+Alt+L locks
+# with a ~2s delay. The key is admin-only, so a change pops a one-time UAC
+# prompt.
+disable_lock_workstation = false
+
 [keybinds]
 "win+1" = "switch 1"
 "win+h" = "focus left"
+"win+alt+l" = "lock"
 "win+b" = "run brave.exe"
 ```
 
 Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
 `snap <dir>`, `ratio <delta>` (nudges the master ratio by a fraction, e.g.
-`ratio -0.05`), `float`, `overlay`, `close`, `maximize`, `quit`, and
+`ratio -0.05`), `float`, `overlay`, `close`, `maximize`, `lock`, `quit`, and
 `run <command>` (a PATH executable, an App Paths entry such as
 `brave.exe`, or a full path).
 
@@ -113,6 +127,19 @@ Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
 
 ## Notes
 
+- Windows reserves `Win+L` for locking. Set
+  `[system] disable_lock_workstation = true` to free it for WWM's `focus
+  right` binding; set it back to `false` to restore Windows' lock. The policy
+  key is admin-only, so changing it either way asks for a one-time UAC
+  elevation.
+- **Locking is delayed (~2 seconds).** Freeing `Win+L` requires the
+  `DisableLockWorkstation` policy, which also disables Windows' instant
+  `LockWorkStation()` API. WWM's `lock` action (`Win+Alt+L`) therefore uses a
+  session disconnect instead, which is slower (~2s). This is the inherent
+  tradeoff of keeping the vim-style `Win+L` (focus right) binding.
+- `wwm.toml` is hot-reloaded: save the file and changes (keybinds, tiling
+  settings, and the `disable_lock_workstation` toggle) apply within about a
+  second without restarting WWM.
 - Virtual-desktop access uses the [`winvd`](https://crates.io/crates/winvd)
   crate (MIT), compiled into the executable.
 - Focus uses the undocumented `IApplicationView::SetFocus` COM interface

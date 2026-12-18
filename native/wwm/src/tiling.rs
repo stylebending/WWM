@@ -112,6 +112,27 @@ impl Tiler {
         self.tile_interval_ms
     }
 
+    /// Apply a hot-reloaded config's tiling/float settings.
+    pub fn update_config(&mut self, config: &crate::config::Config) {
+        self.master_ratio = config.master_ratio;
+        self.master_on_right = config.master_on_right;
+        self.tile_interval_ms = config.tile_interval_ms;
+        self.min_tile_width = config.min_tile_width;
+        self.min_tile_height = config.min_tile_height;
+        self.gap = config.gap;
+        self.default_float = config.default_float;
+        self.float_process_names = config
+            .float_process_names
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect();
+        self.float_class_names = config
+            .float_class_names
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect();
+    }
+
     fn is_floating(&self, id: isize) -> bool {
         if self.tiled.contains(&id) {
             false
@@ -239,36 +260,43 @@ impl Tiler {
         self.tile_current();
     }
 
-    /// Snaps the focused window to a half of its monitor and marks it floating.
+    /// Moves the focused window to an edge of the tile order, keeping it
+    /// tiled: left/up send it to the master slot (start), right/down send it
+    /// to the bottom of the stack (end). A floating window rejoins the layout.
     pub fn snap(&mut self, direction: Direction) {
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
             return;
         }
         let id = hwnd.0 as isize;
+        let desktop = self.vd.current();
         let monitor = self.monitor_for_window(hwnd);
-        let Some(work) = monitor_work_area(HMONITOR(monitor as *mut c_void)) else {
+        let Some(guid) = self.vd.desktop_guid(desktop) else {
+            return;
+        };
+        let key = (guid, monitor);
+
+        // Keep the window tiled: if it was floating, rejoin the layout.
+        self.floating.remove(&id);
+        self.tiled.insert(id);
+
+        // Refresh the order so a previously-floating window is included.
+        self.tile_desktop(desktop);
+        let Some(order) = self.tile_order.get_mut(&key) else {
+            return;
+        };
+        let Some(pos) = order.iter().position(|h| *h == id) else {
             return;
         };
 
-        let mid_x = work.left + (work.right - work.left) / 2;
-        let mid_y = work.top + (work.bottom - work.top) / 2;
-
-        self.tiled.remove(&id);
-        self.floating.insert(id);
-        if self.is_maximized(hwnd) {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+        if order.len() > 1 {
+            let target = if direction.is_prev() { 0 } else { order.len() - 1 };
+            if target != pos {
+                order.remove(pos);
+                order.insert(target, id);
             }
         }
-
-        let (x, y, w, h) = match direction {
-            Direction::Left => (work.left, work.top, mid_x - work.left, work.bottom - work.top),
-            Direction::Right => (mid_x, work.top, work.right - mid_x, work.bottom - work.top),
-            Direction::Up => (work.left, work.top, work.right - work.left, mid_y - work.top),
-            Direction::Down => (work.left, mid_y, work.right - work.left, work.bottom - mid_y),
-        };
-        self.place(hwnd, x, y, w, h);
+        self.tile_current();
     }
 
     /// Runtime master-ratio adjustment (Win+[ / Win+]). Applies to the focused

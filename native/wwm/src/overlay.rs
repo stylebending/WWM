@@ -147,6 +147,10 @@ impl Overlay {
         self.shown_at = Some(Instant::now());
     }
 
+    pub fn set_duration(&mut self, ms: u64) {
+        self.duration = Duration::from_millis(ms);
+    }
+
     pub fn tick(&mut self) {
         if let Some(t) = self.shown_at {
             if t.elapsed() >= self.duration {

@@ -8,12 +8,16 @@
 //! loop stays instant.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::{mpsc::Sender, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    WTSDisconnectSession, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
@@ -52,6 +56,7 @@ pub fn run(
     keybinds: Vec<Keybind>,
     overlay_ms: u64,
     desktop_lock: Arc<Mutex<()>>,
+    config_path: Option<PathBuf>,
 ) {
     VDA.with(|c| *c.borrow_mut() = Some(vd));
     WORKER_TX.with(|c| *c.borrow_mut() = Some(worker_tx));
@@ -71,7 +76,7 @@ pub fn run(
     .expect("install WH_KEYBOARD_LL hook");
 
     info!("keyboard hook installed; press Win+Ctrl+Esc to quit");
-    message_loop();
+    message_loop(config_path);
 
     let _ = hook;
     std::process::exit(0);
@@ -214,6 +219,16 @@ fn dispatch(action: Action) {
                 info!("quit requested");
                 unsafe { PostQuitMessage(0) };
             }
+            Action::Lock => {
+                info!("lock workstation");
+                unsafe {
+                    let _ = WTSDisconnectSession(
+                        Some(WTS_CURRENT_SERVER_HANDLE),
+                        WTS_CURRENT_SESSION,
+                        false,
+                    );
+                }
+            }
             Action::Run(cmd) => {
                 // ShellExecuteW resolves both PATH and the App Paths registry
                 // (e.g. brave.exe), unlike std::process::Command which only
@@ -233,8 +248,14 @@ fn dispatch(action: Action) {
     });
 }
 
-fn message_loop() {
+fn message_loop(config_path: Option<PathBuf>) {
     let mut msg = MSG::default();
+    let mut last_mtime = config_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
+    let mut last_check = Instant::now();
+
     loop {
         // Drive the low-level keyboard hook and process posted messages.
         let has_msg = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool();
@@ -278,5 +299,39 @@ fn message_loop() {
                 o.tick();
             }
         });
+
+        // Hot-reload: poll wwm.toml's mtime once per second and re-apply on
+        // change (keybinds, overlay duration, tiling, and the lock policy).
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            if let Some(path) = &config_path {
+                if let Some(mtime) = std::fs::metadata(path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                {
+                    if last_mtime.is_some() && last_mtime != Some(mtime) {
+                        reload_config();
+                    }
+                    last_mtime = Some(mtime);
+                }
+            }
+        }
     }
+}
+
+fn reload_config() {
+    let config = crate::config::Config::load();
+    info!("config hot-reloaded ({} keybinds)", config.keybinds.len());
+    let keybinds = config.keybinds.clone();
+    let overlay_ms = config.overlay_ms;
+    let disable_lock = config.disable_lock_workstation;
+
+    KEYBINDS.with(|k| *k.borrow_mut() = Some(keybinds));
+    OVERLAY.with(|o| {
+        if let Some(o) = o.borrow_mut().as_mut() {
+            o.set_duration(overlay_ms);
+        }
+    });
+    send_worker(Command::Reload(Box::new(config)));
+    crate::lockpolicy::ensure(disable_lock);
 }
