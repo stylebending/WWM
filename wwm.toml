@@ -36,11 +36,16 @@ class_names = [
 duration_ms = 1100
 
 [system]
-# OPT-IN: free Win+L for WWM's "focus right" binding. false (default) = Win+L
-# locks Windows as normal; true = Win+L belongs to WWM and Win+Alt+L locks
-# with a ~2s delay. The registry key is admin-only, so a change pops a
-# one-time UAC prompt; when the value already matches, WWM does nothing.
-disable_lock_workstation = true
+# Default: false — Windows locks normally, so Win+L locks the machine and
+# closing the laptop lid locks as usual.
+#
+# WARNING: only set this to true if you want to free Win+L for WWM's
+# "focus right" binding. When true, Windows will NOT lock your machine at all
+# anymore — for example, closing your laptop lid will NOT lock it. This does
+# NOT affect shutting down or anything else; it only disables locking.
+# A change pops a one-time UAC prompt (the registry key is admin-only); when
+# the value already matches, WWM does nothing.
+disable_lock_workstation = false
 
 # Keybinds. Format: "mods+key" = "action".
 # Mods: win, shift, ctrl, alt. Key: a letter/digit, or space/escape/tab/enter.

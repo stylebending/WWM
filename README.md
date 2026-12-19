@@ -54,9 +54,11 @@ The executable is `native\wwm\target\release\wwm.exe` (~400 KB).
 | `Win+Ctrl+Esc` | Quit |
 
 > **Note:** `Win+L` (focus next tile) is **opt-in**. By default Windows still
-> locks on `Win+L`. Set `disable_lock_workstation = true` (see Configuration)
-> to free `Win+L` for WWM; this also makes `Win+Alt+L` lock with a ~2 second
-> delay (see Notes).
+> locks on `Win+L` and on laptop-lid close. Setting
+> `disable_lock_workstation = true` (see Configuration) frees `Win+L` for WWM,
+> but **disables locking entirely** — closing the laptop lid will no longer
+> lock the machine (shutdown and everything else are unaffected). With the
+> toggle on, `Win+Alt+L` locks with a ~2 second delay (see Notes).
 
 All keybindings are configurable (see below).
 
@@ -82,10 +84,12 @@ process_names = ["ApplicationFrameHost.exe", "..."]
 duration_ms = 1100
 
 [system]
-# OPT-IN: free Win+L for WWM's "focus right" binding. false (default) = Win+L
-# locks Windows as normal; true = Win+L belongs to WWM and Win+Alt+L locks
-# with a ~2s delay. The key is admin-only, so a change pops a one-time UAC
-# prompt.
+# Default: false — Windows locks normally (Win+L and laptop-lid close).
+# WARNING: setting this to true disables locking entirely to free Win+L for
+# WWM's "focus right" binding. Your machine will NOT lock anymore — e.g.
+# closing the laptop lid will NOT lock it. This only affects locking, not
+# shutting down or anything else. The key is admin-only, so a change pops a
+# one-time UAC prompt.
 disable_lock_workstation = false
 
 [keybinds]
@@ -129,9 +133,11 @@ Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
 
 - Windows reserves `Win+L` for locking. Set
   `[system] disable_lock_workstation = true` to free it for WWM's `focus
-  right` binding; set it back to `false` to restore Windows' lock. The policy
-  key is admin-only, so changing it either way asks for a one-time UAC
-  elevation.
+  right` binding; set it back to `false` to restore Windows' lock. **Warning:
+  while it's `true`, Windows will not lock your machine at all** — for
+  example, closing the laptop lid will not lock it. This affects locking
+  only; shutting down and everything else still work normally. The policy key
+  is admin-only, so changing it either way asks for a one-time UAC elevation.
 - **Locking is delayed (~2 seconds).** Freeing `Win+L` requires the
   `DisableLockWorkstation` policy, which also disables Windows' instant
   `LockWorkStation()` API. WWM's `lock` action (`Win+Alt+L`) therefore uses a
