@@ -64,7 +64,7 @@ pub fn run(
     KEYBINDS.with(|c| *c.borrow_mut() = Some(keybinds));
     DESKTOP_LOCK.with(|c| *c.borrow_mut() = Some(desktop_lock));
 
-    let hook = unsafe {
+    let _hook = unsafe {
         let module = GetModuleHandleW(None).ok().unwrap_or_default();
         SetWindowsHookExW(
             WH_KEYBOARD_LL,
@@ -78,8 +78,8 @@ pub fn run(
     info!("keyboard hook installed; press Win+Ctrl+Esc to quit");
     message_loop(config_path);
 
-    let _ = hook;
-    std::process::exit(0);
+    // Returning ends the main-thread message loop and drops `_hook`; the lock
+    // policy is restored by `RestoreOnExit` in `main` as the process unwinds.
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -33,7 +33,7 @@ cd native\wwm
 cargo build --release
 ```
 
-The executable is `native\wwm\target\release\wwm.exe` (~400 KB).
+The executable is `native\wwm\target\release\wwm.exe` (~500 KB).
 
 ## Keybindings (defaults)
 
@@ -138,6 +138,9 @@ Keybind actions: `switch N`, `move N`, `focus <dir>`, `reorder <dir>`,
   example, closing the laptop lid will not lock it. This affects locking
   only; shutting down and everything else still work normally. The policy key
   is admin-only, so changing it either way asks for a one-time UAC elevation.
+  Quitting WWM always restores Windows locking (the policy is reset to
+  enabled); if locking had been disabled, that reset also asks for a one-time
+  UAC prompt.
 - **Locking is delayed (~2 seconds).** Freeing `Win+L` requires the
   `DisableLockWorkstation` policy, which also disables Windows' instant
   `LockWorkStation()` API. WWM's `lock` action (`Win+Alt+L`) therefore uses a

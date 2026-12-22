@@ -83,3 +83,17 @@ fn elevate(value: u32) {
         info!("elevation cancelled or failed: ShellExecuteW returned {hinst:?}");
     }
 }
+
+/// RAII guard that restores Windows locking when dropped.
+///
+/// `main` keeps one of these alive for the whole process lifetime, so when
+/// WWM exits normally (e.g. the quit hotkey) the policy is reset to
+/// `DisableLockWorkstation = 0` on the way out. This is the
+/// "act as if `disable_lock_workstation = false`" shutdown behaviour.
+pub struct RestoreOnExit;
+
+impl Drop for RestoreOnExit {
+    fn drop(&mut self) {
+        ensure(false);
+    }
+}

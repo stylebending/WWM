@@ -30,6 +30,20 @@ use commands::{Command, Direction};
 use focus::FocusManager;
 use vda::VirtualDesktopAccessor;
 
+/// Restore Windows locking even when the process dies via a panic.
+///
+/// `panic = "abort"` in the release profile skips destructors, so the
+/// `RestoreOnExit` guard never runs on a panic. The panic hook, however,
+/// *does* run before the abort, so this restores locking (and logs the panic)
+/// with zero binary-size cost compared to switching to `panic = "unwind"`.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        lockpolicy::ensure(false);
+        log::error!("panic: {info}");
+        log::logger().flush();
+    }));
+}
+
 fn main() {
     logging::init().expect("init logger");
 
@@ -41,6 +55,8 @@ fn main() {
             .unwrap_or(1);
         std::process::exit(if lockpolicy::write(value) { 0 } else { 1 });
     }
+
+    install_panic_hook();
 
     // Match DWM's coordinate space (per-monitor DPI aware).
     unsafe {
@@ -60,6 +76,10 @@ fn main() {
     let config_path = config::config_path();
 
     lockpolicy::ensure(config.disable_lock_workstation);
+
+    // Restore Windows locking on the way out (e.g. normal quit). Kept alive
+    // for the whole process so it runs on any clean exit.
+    let _restore_lock = lockpolicy::RestoreOnExit;
 
     info!(
         "WWM native: {} virtual desktops, current {}",
