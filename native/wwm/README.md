@@ -25,7 +25,7 @@ the `winvd` crate and hand-written `IApplicationView` bindings.
 cargo build --release
 ```
 
-The executable is `target\release\wwm.exe` (~400 KB, no runtime).
+The executable is `target\release\wwm.exe` (~500 KB, no runtime).
 
 ## Run
 
